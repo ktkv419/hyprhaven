@@ -42,6 +42,8 @@ To start it automatically at login, add a `launchd` agent or simply add the bina
 
 Build with `make build-linux` and run it inside a supported desktop session (GNOME, KDE, XFCE, etc.). Wayland compositors need `swaybg`; i3 needs `feh`.
 
+On compositors without a dedicated backend (including Hyprland and sway), hyprhaven uses `swaybg`, then `feh`. Images are scaled with `fill` by default, which keeps the aspect ratio and crops the overflow instead of stretching. Override it with `HYPRHAVEN_MODE` (`fill`, `fit`, `stretch`, `center`, `tile`).
+
 ## Build
 
 1. Run makefile

@@ -101,7 +101,8 @@ Makefile targets: `build`, `build-darwin` (host arch), `build-darwin-arm64`, `bu
 ### Linux
 
 - `internal/wallpaper/linux.go` dispatches on `XDG_CURRENT_DESKTOP` and shells out to `gsettings`, `qdbus`, `dconf`, `xfconf-query`, `pcmanfm`, `swaybg`, or `feh`.
-- The fallback path is `swaybg`, then `feh`.
+- The fallback path is `swaybg`, then `feh`, and applies to desktops without a dedicated case, including Hyprland. It scales the image using `HYPRHAVEN_MODE` (default `fill`: keep the aspect ratio and crop the overflow; also `stretch`, `fit`, `center`, `tile`).
+- Every fallback apply stops earlier `swaybg` instances whose image lives in the wallpaper directory before starting a new one. Do not remove this: older versions leaked one process per cycle.
 
 ## CLI flags
 
