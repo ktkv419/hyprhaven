@@ -178,7 +178,9 @@ Defaults and help text live in `parseFlags` (`main.go`) and the README. Keep the
 - Downloads use unique filenames so a failed rename cannot delete the currently displayed wallpaper.
 - Run `cleanupWallpapers` only after `SetFromFile` succeeds.
 - The PID lock verifies the target process name before killing it (PID reuse would otherwise kill an unrelated program) and waits for it to exit. A live but uninspectable PID (usually an elevated older build) is fatal with an actionable message. Do not replace it with a process-name scan.
-- A PID that cannot be stopped is fatal (`errInstanceRunning`); running two daemons corrupts the shared PID file, history, and wallpaper directory.
+- A PID that cannot be stopped is fatal (`errInstanceRunning`); running two daemons corrupts the shared PID file, history, and wallpaper directory. After a *successful* kill, a still-visible PID is only a warning: it is a zombie waiting to be reaped, and aborting there left the machine with no daemon at all.
+- `processAlive` must treat zombies as dead (`/proc/<pid>/stat` state `Z`/`X`, `ps -o stat=` on macOS). A killed daemon that its shell has not reaped still answers `kill(pid, 0)`.
+- `acquireGuard` retries for up to two seconds because a terminated previous instance can take a moment to release the Windows named mutex.
 - `bestEffortWriter` must stay: `io.MultiWriter` stops at the first failing destination, and the invalid stderr handle of a detached Windows GUI build would otherwise drop every line before it reached the log file.
 - `redactURL` must wrap every logged request URL. `-apikey` is never printed, including in `describeOptions`.
 - `notifier.failure` is throttled by `notifyCooldown` and reset by `notifier.success`; do not notify on every cycle.

@@ -29,8 +29,10 @@ var (
 )
 
 const (
-	killWait = 3 * time.Second
-	killPoll = 50 * time.Millisecond
+	killWait  = 3 * time.Second
+	killPoll  = 50 * time.Millisecond
+	guardWait = 2 * time.Second
+	guardPoll = 50 * time.Millisecond
 )
 
 // instanceLock makes sure only one hyprhaven process runs at a time. When a
@@ -57,7 +59,7 @@ func acquireInstanceLock() (*instanceLock, error) {
 		return nil, err
 	}
 
-	guard, err := acquirePlatformGuard()
+	guard, err := acquireGuard()
 	if err != nil {
 		if errors.Is(err, errInstanceHeld) {
 			return nil, fmt.Errorf("%w: stop the other process or run with the same privileges", errInstanceRunning)
@@ -72,6 +74,23 @@ func acquireInstanceLock() (*instanceLock, error) {
 		return nil, fmt.Errorf("write PID file: %w", err)
 	}
 	return &instanceLock{path: path, pid: os.Getpid(), guard: guard}, nil
+}
+
+// acquireGuard retries briefly: a terminated previous instance can take a
+// moment to release its named mutex, and reporting "already running" for a
+// process that is exiting would leave the machine with no daemon at all.
+func acquireGuard() (io.Closer, error) {
+	deadline := time.Now().Add(guardWait)
+	for {
+		guard, err := acquirePlatformGuard()
+		if err == nil {
+			return guard, nil
+		}
+		if !errors.Is(err, errInstanceHeld) || time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(guardPoll)
+	}
 }
 
 // stopPreviousInstance terminates the process recorded in the PID file. A
@@ -110,10 +129,14 @@ func stopPreviousInstance(path string) error {
 	if err := killProcess(oldPID); err != nil {
 		return fmt.Errorf("%w: could not stop pid %d: %v; run as the same user or with administrator rights", errInstanceRunning, oldPID, err)
 	}
-	if !waitForExit(oldPID, killWait) {
-		return fmt.Errorf("%w: pid %d is still running after %s", errInstanceRunning, oldPID, killWait)
+	// The kill was accepted, so the process is going away. If it is still
+	// visible (a zombie its shell has not reaped, or a slow Windows teardown)
+	// do not abort: that would leave no hyprhaven running at all.
+	if waitForExit(oldPID, killWait) {
+		log.Printf("previous instance stopped")
+	} else {
+		log.Printf("warning: pid %d is still visible after %s, continuing", oldPID, killWait)
 	}
-	log.Printf("previous instance stopped")
 	return nil
 }
 

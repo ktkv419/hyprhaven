@@ -116,6 +116,38 @@ func TestIsHyprhavenProcessSelf(t *testing.T) {
 	}
 }
 
+func TestProcessAliveIgnoresZombies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("zombies are a POSIX concept")
+	}
+	if _, err := exec.LookPath("true"); err != nil {
+		t.Skip("no `true` helper on this system")
+	}
+
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start helper process: %v", err)
+	}
+	pid := cmd.Process.Pid
+	// Reap the zombie only at the end; until Wait runs the child stays visible.
+	t.Cleanup(func() { _ = cmd.Wait() })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		alive, err := processAlive(pid)
+		if err != nil {
+			t.Fatalf("processAlive(%d): %v", pid, err)
+		}
+		if !alive {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d still reported alive; zombie not detected", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestInstanceLockReleaseRemovesPIDFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HYPRHAVEN_DATA_DIR", dir)
