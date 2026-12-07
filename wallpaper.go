@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,12 +20,17 @@ import (
 const maxWallpaperBytes = 100 << 20 // 100 MiB
 
 func newHTTPClient() *http.Client {
-	return &http.Client{Timeout: 2 * time.Minute}
+	return &http.Client{
+		Timeout:   2 * time.Minute,
+		Transport: &loggingTransport{base: http.DefaultTransport},
+	}
 }
 
 // downloadWallpaper downloads the image to the persistent data directory and
 // returns its local path.
 func downloadWallpaper(ctx context.Context, client *http.Client, info wallpaperInfo) (string, error) {
+	started := time.Now()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.Path, nil)
 	if err != nil {
 		return "", fmt.Errorf("create download request: %w", err)
@@ -88,6 +94,7 @@ func downloadWallpaper(ctx context.Context, client *http.Client, info wallpaperI
 	if err := os.Rename(tmpName, dest); err != nil {
 		return "", fmt.Errorf("store wallpaper: %w", err)
 	}
+	log.Printf("downloaded %s in %s", formatBytes(n), time.Since(started).Round(time.Millisecond))
 	return dest, nil
 }
 
@@ -106,13 +113,19 @@ func cleanupWallpapers(dir, keep string) {
 		return
 	}
 	keepName := filepath.Base(keep)
+	removed := 0
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Name() == keepName {
 			continue
 		}
 		if strings.HasPrefix(entry.Name(), "wallhaven-") || strings.HasPrefix(entry.Name(), ".download-") {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
+				removed++
+			}
 		}
+	}
+	if removed > 0 {
+		log.Printf("removed %d old wallpaper file(s)", removed)
 	}
 }
 

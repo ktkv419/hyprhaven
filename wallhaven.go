@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -116,6 +117,7 @@ func (c *wallhavenClient) pickWallpaper(ctx context.Context, p searchParams, pag
 }
 
 func (c *wallhavenClient) pickPage(ctx context.Context, p searchParams, page int, skip func(string) bool) (wallpaperInfo, error) {
+	log.Printf("using fixed search page %d", page)
 	resp, err := c.search(ctx, p, page)
 	if err != nil {
 		return wallpaperInfo{}, err
@@ -146,6 +148,7 @@ func (c *wallhavenClient) pickRandom(ctx context.Context, p searchParams, pageLi
 	}
 
 	last := maxPage(int(first.Meta.LastPage), pageLimit)
+	log.Printf("search has %d page(s), picking up to %d unused wallpaper(s) from pages 1-%d", int(first.Meta.LastPage), maxPageAttempts, last)
 	tried := make(map[int]struct{}, maxPageAttempts)
 	seen := false
 	for attempt := 0; attempt < maxPageAttempts; attempt++ {
@@ -207,6 +210,7 @@ func (c *wallhavenClient) pickByIDs(ctx context.Context, raw string, skip func(s
 	if len(ids) == 0 {
 		return wallpaperInfo{}, fmt.Errorf("%w (every ID from -id)", errAllUsed)
 	}
+	log.Printf("looking up %d unused wallpaper ID(s)", len(ids))
 	return c.wallpaper(ctx, ids[rand.IntN(len(ids))])
 }
 
@@ -255,6 +259,7 @@ func (c *wallhavenClient) search(ctx context.Context, p searchParams, page int) 
 	if err := c.getJSON(ctx, u.String(), &resp); err != nil {
 		return searchResponse{}, err
 	}
+	log.Printf("search page %d: %d result(s), last page %d, total %d", page, len(resp.Data), int(resp.Meta.LastPage), int(resp.Meta.Total))
 	return resp, nil
 }
 
@@ -278,7 +283,6 @@ func (c *wallhavenClient) wallpaper(ctx context.Context, id string) (wallpaperIn
 	}
 	return resp.Data, nil
 }
-
 func (c *wallhavenClient) getJSON(ctx context.Context, rawURL string, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {

@@ -202,7 +202,7 @@ func TestParseFlags(t *testing.T) {
 		sorting: "toplist", order: "asc", topRange: "3M",
 		categories: "110", query: "cats", purity: "110",
 		atLeast: "2560x1440", resolutions: "1920x1080,2560x1440",
-		ratios: "16x9", colors: "990000,000000",
+		ratios: "16x9", colors: "990000,000000", notify: true,
 	}
 	if opts != want {
 		t.Errorf("parseFlags = %+v, want %+v", opts, want)
@@ -222,6 +222,14 @@ func TestParseFlags(t *testing.T) {
 	}
 	if nsfw.purity != "111" {
 		t.Errorf("purity with key = %q, want 111", nsfw.purity)
+	}
+
+	quiet, err := parseFlags([]string{"-notify=false"})
+	if err != nil {
+		t.Fatalf("parseFlags(notify=false) error: %v", err)
+	}
+	if quiet.notify {
+		t.Error("notify = true, want false with -notify=false")
 	}
 
 	for _, args := range [][]string{

@@ -22,7 +22,9 @@ It works on Windows, macOS, and Linux using the platform-native wallpaper backen
 
 4. Run executable file / Reboot
 
-_On the first run the script must be run with elevated privileges to set the registry keys for the lock screen._
+The release build is a GUI binary without its own console. When it is started from a terminal (`cmd`, PowerShell, Git Bash) it attaches to that console, so `hyprhaven.exe -h` and the normal log lines are printed there. When it is started from Explorer or the startup folder, everything goes to `%LocalAppData%\hyprhaven\hyprhaven.log`.
+
+Running as Administrator is optional and only enables lock-screen mirroring, which writes the policy keys under `HKLM`. Without elevation the desktop wallpaper is still updated, and the log records that the lock screen was skipped. Hyprhaven never relaunches itself: a new launch verifies the PID in `hyprhaven.pid`, stops that process, and takes a named mutex so two copies cannot run at once.
 
 ### macOS
 
@@ -80,6 +82,7 @@ The script can be customized using the following command-line flags:
 | `-seed`    | `string` | `""`          | Random seed for `-s random` (six letters or digits) to reproduce a shuffle.                                          |
 | `-id`      | `string` | `""`          | IDs list to select wallpaper from (like `"45p3m5,1p6d79"`).                                                          |
 | `-once`    | `bool`   | `false`       | Set one wallpaper and exit. Useful for testing.                                                                      |
+| `-notify`  | `bool`   | `true`        | Show a desktop notification when a wallpaper update fails. Use `-notify=false` to disable it.                        |
 
 All possible values can be referenced from [wallhaven API](https://wallhaven.cc/help/api). Filter values are validated before any request, so a typo fails fast instead of returning an empty search. Only the documented wallhaven color palette is accepted.
 
@@ -96,3 +99,20 @@ Downloaded wallpapers are kept in a persistent per-user directory:
 - Linux: `$XDG_DATA_HOME/hyprhaven/wallpapers` (default `~/.local/share/hyprhaven/wallpapers`)
 
 Set `HYPRHAVEN_DATA_DIR` to override it. The no-repeat history lives next to the wallpapers, at `<dataDir>/history.json`.
+
+## Logs and notifications
+
+Every run writes a log next to the wallpaper files, at `<dataDir>/hyprhaven.log`, and rotates it to `hyprhaven.log.1` once it passes 1 MiB. Logs go to the terminal as well when the process has one, which is how the Windows release build behaves when started from `cmd` or PowerShell.
+
+The log is meant to be enough to debug a report on its own. It records:
+
+- the version, OS/architecture, PID, data directory, and log path
+- the effective settings (`-apikey` is reported as `set`/`unset`, never printed)
+- the desktop environment on Linux and the wallpaper backend on Windows/macOS
+- every HTTP request and response: method, URL (API key redacted), status, size, and duration
+- search page results, the selected wallpaper ID/resolution/type, the stored file, and the time spent downloading and applying
+- single-instance activity (stopped previous PID, stale PID file, lock acquired)
+
+`hyprhaven -h` lists every flag and the log path, so the help text is also recoverable from the log on a machine without a console.
+
+When a wallpaper update fails, hyprhaven shows a desktop notification (unless `-notify=false`): `notify-send` on Linux, a notification via `osascript` on macOS, and a message box on Windows. Notifications are throttled to one every five minutes per failure streak and reset after a successful update, so a long network outage does not pile them up.

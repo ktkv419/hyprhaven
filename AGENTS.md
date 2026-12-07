@@ -24,7 +24,18 @@ The Go module root is this directory (the one containing `go.mod`). Run all Go c
 | `wallpaper.go`                          | Download, persistent storage, apply, cleanup, data dirs     |
 | `history.go`                            | Persistent no-repeat wallpaper ID history                   |
 | `instance.go`                           | Cross-platform PID-file single-instance lock                |
+| `logging.go`                            | Log fan-out (console + rotating file), URL redaction        |
+| `transport.go`                          | HTTP round-tripper that logs requests and responses         |
+| `notify.go` + `notify_<os>.go`          | Failure notifications, throttled per failure streak         |
+| `console_windows.go` + `console_other.go` | Windows console attach for the `-H windowsgui` build      |
+| `process_<os>.go`                       | Process liveness/image name/terminate helpers               |
+| `guard_windows.go` + `guard_other.go`   | Named-mutex single-instance guard on Windows                |
+| `platform.go`                           | Platform details for the startup log line                   |
 | `wallhaven_test.go`                     | Table-driven unit tests for pure logic                      |
+| `logging_test.go`                       | Log writer, redaction, settings formatting tests            |
+| `transport_test.go`                     | Request/response logging and key redaction tests            |
+| `notify_test.go`                        | Notification throttle tests                                 |
+| `instance_test.go`                      | PID-file and process-guard tests                            |
 | `internal/wallpaper/`                   | Platform wallpaper setters; public API is `SetFromFile`     |
 | `internal/wallpaper/darwin.go`          | macOS: `NSWorkspace` via AppleScriptObjC                    |
 | `internal/wallpaper/windows.go`         | Windows: `SystemParametersInfoW` + lock-screen registry     |
@@ -62,14 +73,18 @@ Makefile targets: `build`, `build-darwin` (host arch), `build-darwin-arm64`, `bu
 ## Architecture
 
 1. `main.go` parses flags, creates a `signal.NotifyContext` for `SIGINT`/`SIGTERM`, acquires the PID lock, and loops over `cycle`.
-2. `main.go` loads the no-repeat history, then `cycle` asks the client for one `wallpaperInfo` (skipping recent IDs), downloads it with the shared HTTP client, calls `applyWallpaper` (which wraps `wallpaper.SetFromFile`), removes older downloaded files, and records the ID only after the apply succeeds.
-3. `wallhaven.go`:
+2. `main.go` loads the no-repeat history, logs a startup banner (version, OS/arch, data dir, log path, effective flags with a redacted API key, platform details), then `cycle` asks the client for one `wallpaperInfo` (skipping recent IDs), downloads it with the shared HTTP client, calls `applyWallpaper` (which wraps `wallpaper.SetFromFile`), removes older downloaded files, and records the ID only after the apply succeeds.
+3. `cycle` logs the selected wallpaper, the stored file, and the download/apply/cycle durations. A failed cycle is logged and triggers `notifier.failure`, which is throttled to one desktop notification per five minutes; a successful cycle resets that throttle.
+4. `logging.go` fans log output out to stderr, the parent console (Windows GUI builds), and `<dataDir>/hyprhaven.log` (1 MiB, rotated to `.1`). `bestEffortWriter` keeps writing to the file even when the console handle is invalid.
+5. `transport.go` wraps `http.DefaultTransport`, logging every request URL (API key replaced with `***`), the status, size, and duration.
+6. `instance.go` reads the PID file, checks that the PID is still alive and is actually hyprhaven (guarding against PID reuse), kills it, waits for it to exit, then takes a platform guard (named mutex on Windows) before writing its own PID.
+7. `wallhaven.go`:
     - Search: fetch page 1 for metadata; use `-page` when set, otherwise choose a random page in `[1, min(meta.last_page, -pq)]`; pick a random item from that page that is not in the no-repeat window.
     - IDs: pick a random ID from `-id` that is not in the no-repeat window and fetch `/w/{id}`.
     - All search API parameters are exposed as flags and validated by `normalize*` helpers (`q`, `categories`, `purity`, `sorting`, `order`, `topRange`, `atleast`, `resolutions`, `ratios`, `colors`, `page`, `seed`, `apikey`).
-4. `wallpaper.go` owns the HTTP download (2-minute timeout, 100 MiB cap), atomic storage, persistent data directory, and cleanup.
-5. `history.go` keeps the last N applied wallpaper IDs in `<dataDir>/history.json`, loaded at startup and saved atomically after each successful apply.
-6. `instance.go` writes `<dataDir>/hyprhaven.pid`; on startup it kills the previous PID if it is still alive.
+8. `wallpaper.go` owns the HTTP download (2-minute timeout, 100 MiB cap), atomic storage, persistent data directory, and cleanup.
+9. `history.go` keeps the last N applied wallpaper IDs in `<dataDir>/history.json`, loaded at startup and saved atomically after each successful apply.
+10. `instance.go` writes `<dataDir>/hyprhaven.pid`; on startup it stops the previous PID if it is still alive and refuses to start when that process cannot be stopped.
 
 ## Rules
 
@@ -81,8 +96,9 @@ Makefile targets: `build`, `build-darwin` (host arch), `build-darwin-arm64`, `bu
 - Use `math/rand/v2` (`rand.IntN`), not the legacy global `math/rand`.
 - Use `any` instead of `interface{}` in new code.
 - Keep the run loop interruptible with `select` on `ctx.Done()` and `time.After`; do not use `time.Sleep`.
-- Log with the standard `log` package (the `hyprhaven:` prefix is set in `main`). Never log `-apikey`.
-- Add table-driven tests for pure logic in `wallhaven_test.go`.
+- Log with the standard `log` package (the `hyprhaven:` prefix is set in `main`). Never log `-apikey`; use `redactURL` for request URLs and `describeOptions` for the settings line.
+- Add table-driven tests for pure logic in `wallhaven_test.go`. Tests for logging, redaction, notifications, and the instance lock live in `logging_test.go`, `transport_test.go`, `notify_test.go`, and `instance_test.go`.
+- Keep the log useful on its own: a report should be diagnosable from `<dataDir>/hyprhaven.log` without asking for more context (version, platform, settings, requests, timings).
 
 ## Platform notes
 
@@ -95,8 +111,12 @@ Makefile targets: `build`, `build-darwin` (host arch), `build-darwin-arm64`, `bu
 ### Windows
 
 - `internal/wallpaper/windows.go` sets the desktop via `SystemParametersInfoW` and mirrors it to the lock screen via registry keys.
-- `setLockscreen` may relaunch the process elevated and exit. Do not assume `SetFromFile` always returns in the same process.
+- Lock-screen mirroring is optional: without Administrator rights the HKLM keys cannot be written, so `SetFromFile` logs `lock screen not updated: ...` and still updates the desktop. Do not reintroduce the old `runAsAdmin` relaunch; it spawned a duplicate daemon on every rotation and those copies could not always be killed by the next launch.
+- `SetFromFile` always returns in the same process. Do not add code that calls `os.Exit` from the wallpaper backend.
 - `make build-windows` uses `-H windowsgui` for a tray/no-console build; use `make build-windows-debug` for a console build.
+- The GUI build has no console of its own. `console_windows.go` attaches to the parent console (`AttachConsole(ATTACH_PARENT_PROCESS)` + `CONOUT$`) so `hyprhaven.exe -h` and log lines show up in `cmd`/PowerShell, and `logging.go` always writes `<dataDir>/hyprhaven.log` for the Explorer/startup case.
+- The release binary has no console of its own, so never rely on a console for error reporting. Anything that fails must also be in the log file.
+- Single-instance relies on the PID file plus `Local\hyprhaven-single-instance` (`guard_windows.go`). A failed kill is fatal: do not fall back to "start anyway", which is what allowed duplicate daemons.
 
 ### Linux
 
@@ -128,12 +148,14 @@ Defaults and help text live in `parseFlags` (`main.go`) and the README. Keep the
 | `-seed`   | `""`        | Random seed (requires `-s random`)        |
 | `-id`     | `""`        | Comma-separated wallpaper IDs             |
 | `-once`   | `false`     | Set one wallpaper and exit                |
+| `-notify` | `true`      | Desktop notification on a failed update   |
 
 ## Data and state
 
 - Wallpapers: `<dataDir>/wallpapers/wallhaven-<id>-<unixnano>.<ext>`
 - History: `<dataDir>/history.json` (`{"ids":["..."]}`, newest last)
 - PID file: `<dataDir>/hyprhaven.pid`
+- Log: `<dataDir>/hyprhaven.log` (+ `hyprhaven.log.1` after rotation, 1 MiB each)
 - `<dataDir>`:
     - macOS: `~/Library/Application Support/hyprhaven`
     - Windows: `%LocalAppData%\hyprhaven`
@@ -155,17 +177,23 @@ Defaults and help text live in `parseFlags` (`main.go`) and the README. Keep the
 - `pickRandom` checks up to `maxPageAttempts` pages for an unused ID. If the whole pool is inside the window (e.g. an `-id` list smaller than `-norepeat`), it returns `errAllUsed` rather than repeating.
 - Downloads use unique filenames so a failed rename cannot delete the currently displayed wallpaper.
 - Run `cleanupWallpapers` only after `SetFromFile` succeeds.
-- The PID lock uses `os.Process.Kill`; do not replace it with a process-name scan.
+- The PID lock verifies the target process name before killing it (PID reuse would otherwise kill an unrelated program) and waits for it to exit. A live but uninspectable PID (usually an elevated older build) is fatal with an actionable message. Do not replace it with a process-name scan.
+- A PID that cannot be stopped is fatal (`errInstanceRunning`); running two daemons corrupts the shared PID file, history, and wallpaper directory.
+- `bestEffortWriter` must stay: `io.MultiWriter` stops at the first failing destination, and the invalid stderr handle of a detached Windows GUI build would otherwise drop every line before it reached the log file.
+- `redactURL` must wrap every logged request URL. `-apikey` is never printed, including in `describeOptions`.
+- `notifier.failure` is throttled by `notifyCooldown` and reset by `notifier.success`; do not notify on every cycle.
+- On Windows, `sendNotification` shows a message box from a goroutine so the run loop keeps retrying; do not call it synchronously.
 - The sibling `../wallpaper/` directory is a legacy separate clone; do not import from it.
 
 ## Before finishing
 
 - `gofmt -w` changed files (or `make fmt`)
-- `go vet ./...`
-- `go test ./...`
+- `go vet ./...` (also `GOOS=windows go vet ./...` and `GOOS=darwin go vet ./...`)
+- `go test ./...` (or `go test -race ./...`)
 - `go build ./...`
 - If you touched `internal/wallpaper`, cross-compile Windows, Linux, and macOS.
 - If you touched the macOS backend, run `./hyprhaven -once` and confirm the wallpaper actually changes.
+- If you touched logging, run `./hyprhaven -h` and `./hyprhaven -once`, then check `<dataDir>/hyprhaven.log` for the help text, the settings line, and redacted request URLs.
 - Update `README.md` when flags, defaults, data paths, or platform behavior change.
 
 ## Git conventions

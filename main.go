@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -38,10 +39,12 @@ type options struct {
 	seed        string
 	ids         string
 	once        bool
+	notify      bool
 }
 
 func main() {
 	log.SetPrefix("hyprhaven: ")
+	setupLogging()
 	if err := run(os.Args[1:]); err != nil {
 		log.Print(err)
 		os.Exit(1)
@@ -60,10 +63,24 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	log.Printf("hyprhaven %s (%s/%s, pid %d)", version, runtime.GOOS, runtime.GOARCH, os.Getpid())
+	if dir, err := dataDir(); err != nil {
+		log.Printf("warning: data directory unavailable: %v", err)
+	} else {
+		log.Printf("data directory: %s", dir)
+		log.Printf("log file: %s", filepath.Join(dir, logFileName))
+	}
+	log.Printf("environment: %s", platformDetails())
+	log.Printf("settings: %s", describeOptions(opts))
+
 	if lock, err := acquireInstanceLock(); err != nil {
+		if errors.Is(err, errInstanceRunning) {
+			return err
+		}
 		log.Printf("warning: single-instance lock unavailable: %v", err)
 	} else {
 		defer lock.Release()
+		log.Printf("single-instance lock acquired")
 	}
 
 	client := newWallhavenClient(newHTTPClient(), opts.apiKey)
@@ -93,6 +110,9 @@ func run(args []string) error {
 	if err != nil {
 		log.Printf("warning: %v; starting with an empty history", err)
 	}
+	log.Printf("no-repeat history: %d id(s) remembered, window %d", len(used.ids), opts.noRepeat)
+
+	notifier := newNotifier(opts.notify)
 
 	for {
 		err := cycle(ctx, client, params, opts, used)
@@ -102,9 +122,13 @@ func run(args []string) error {
 		}
 		if err != nil {
 			if opts.once {
+				notifier.failure(err)
 				return err
 			}
 			log.Printf("error: %v", err)
+			notifier.failure(err)
+		} else {
+			notifier.success()
 		}
 		if opts.once {
 			return nil
@@ -121,25 +145,32 @@ func run(args []string) error {
 }
 
 func cycle(ctx context.Context, client *wallhavenClient, params searchParams, opts options, used *usedWallpapers) error {
+	started := time.Now()
+
 	info, err := client.pickWallpaper(ctx, params, opts.pageLimit, opts.page, opts.ids, used.contains)
 	if err != nil {
 		return fmt.Errorf("fetch wallpaper: %w", err)
 	}
 	if info.Resolution != "" {
-		log.Printf("selected %s (%s)", info.Path, info.Resolution)
+		log.Printf("selected wallpaper %s (%s, %s)", info.ID, info.Resolution, info.FileType)
 	} else {
-		log.Printf("selected %s", info.Path)
+		log.Printf("selected wallpaper %s", info.ID)
 	}
 
 	file, err := downloadWallpaper(ctx, client.http, info)
 	if err != nil {
 		return err
 	}
+	log.Printf("stored wallpaper at %s", file)
+
+	applyStarted := time.Now()
 	if err := applyWallpaper(file); err != nil {
 		return err
 	}
+	log.Printf("desktop updated in %s", time.Since(applyStarted).Round(time.Millisecond))
+
 	cleanupWallpapers(filepath.Dir(file), file)
-	log.Print("wallpaper set")
+	log.Printf("wallpaper set (cycle took %s)", time.Since(started).Round(time.Millisecond))
 	if err := used.add(info.ID); err != nil {
 		log.Printf("warning: save wallpaper history: %v", err)
 	}
@@ -150,10 +181,13 @@ func parseFlags(args []string) (options, error) {
 	var opts options
 
 	fs := flag.NewFlagSet("hyprhaven", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(logWriter)
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: %s [options]\n\nOptions:\n", fs.Name())
 		fs.PrintDefaults()
+		if dir, err := dataDir(); err == nil {
+			fmt.Fprintf(fs.Output(), "\nLogs are written to %s\n", filepath.Join(dir, logFileName))
+		}
 	}
 
 	interval := fs.Int("t", 15, "minutes between wallpaper changes")
@@ -174,6 +208,7 @@ func parseFlags(args []string) (options, error) {
 	seed := fs.String("seed", "", "random seed for -s random (six letters or digits)")
 	ids := fs.String("id", "", "comma-separated wallpaper IDs (e.g. 45p3m5,1p6d79)")
 	once := fs.Bool("once", false, "set one wallpaper and exit")
+	notify := fs.Bool("notify", true, "show a desktop notification when a wallpaper update fails")
 
 	if err := fs.Parse(args); err != nil {
 		return options{}, err
@@ -264,6 +299,7 @@ func parseFlags(args []string) (options, error) {
 		seed:        seedValue,
 		ids:         *ids,
 		once:        *once,
+		notify:      *notify,
 	}
 	if opts.pageLimit < 1 {
 		opts.pageLimit = 1

@@ -4,9 +4,11 @@
 package wallpaper
 
 import (
+	"errors"
+	"fmt"
 	"log"
-	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -29,29 +31,21 @@ var (
 	systemParametersInfo = user32.NewProc("SystemParametersInfoW")
 )
 
-// isAdmin checks if the script is running as Administrator.
+// isAdmin checks if the process runs with Administrator privileges. The answer
+// cannot change while the process runs, so it is cached instead of spawning a
+// `net session` child on every rotation.
+var (
+	adminOnce sync.Once
+	admin     bool
+)
+
 func isAdmin() bool {
-	cmd := exec.Command("net", "session")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	err := cmd.Run()
-	return err == nil
-}
-
-// runAsAdmin relaunches the script with Administrator privileges.
-func runAsAdmin() {
-	exe, err := os.Executable()
-	if err != nil {
-		log.Fatalf("Failed to get executable path: %v", err)
-	}
-
-	cmd := exec.Command("powershell", "Start-Process", exe, "-Verb", "RunAs")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	err = cmd.Run()
-	if err != nil {
-		log.Fatalf("Failed to run as administrator: %v", err)
-	}
-
-	os.Exit(0) // Exit current process, new one will start with admin rights
+	adminOnce.Do(func() {
+		cmd := exec.Command("net", "session")
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		admin = cmd.Run() == nil
+	})
+	return admin
 }
 
 func checkRegistryValues(filename string) bool {
@@ -95,11 +89,6 @@ func checkRegistryValues(filename string) bool {
 }
 
 func setLockscreen(filename string) error {
-	if !isAdmin() {
-		runAsAdmin()
-		return nil // Exit after requesting elevation
-	}
-
 	// Set lockscreen
 	key, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\Policies\Microsoft\Windows\Personalization`, registry.SET_VALUE)
 	if err != nil {
@@ -129,28 +118,43 @@ func setLockscreen(filename string) error {
 	return nil
 }
 
+// syncLockScreen mirrors the wallpaper to the lock screen when the process has
+// the rights to write the HKLM policy keys. It never relaunches the process:
+// the old elevation path spawned a duplicate daemon on every rotation, and
+// those duplicates could not always be stopped by the next launch.
+func syncLockScreen(filename string) error {
+	if !isAdmin() {
+		return errors.New("administrator rights are required")
+	}
+	if checkRegistryValues(filename) {
+		return nil
+	}
+	return setLockscreen(filename)
+}
+
 // SetFromFile sets the wallpaper for the current user and mirrors it to the
-// lock screen.
+// lock screen when possible. It always returns in the same process.
 func SetFromFile(filename string) error {
 	filenameUTF16, err := syscall.UTF16PtrFromString(filename)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode wallpaper path: %w", err)
 	}
 
-	if !checkRegistryValues(filename) {
-		err := setLockscreen(filename)
-
-		if err != nil {
-			return err
-		}
+	if err := syncLockScreen(filename); err != nil {
+		log.Printf("lock screen not updated: %v", err)
 	}
 
-	systemParametersInfo.Call(
+	ok, _, callErr := systemParametersInfo.Call(
 		uintptr(spiSetDeskWallpaper),
 		uintptr(uiParam),
 		uintptr(unsafe.Pointer(filenameUTF16)),
 		uintptr(spifUpdateINIFile|spifSendChange),
 	)
-
+	if ok == 0 {
+		if errno, isErrno := callErr.(syscall.Errno); isErrno && errno == 0 {
+			return errors.New("SystemParametersInfoW failed without a Windows error code")
+		}
+		return fmt.Errorf("SystemParametersInfoW: %w", callErr)
+	}
 	return nil
 }
