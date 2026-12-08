@@ -116,3 +116,7 @@ The log is meant to be enough to debug a report on its own. It records:
 `hyprhaven -h` lists every flag and the log path, so the help text is also recoverable from the log on a machine without a console.
 
 When a wallpaper update fails, hyprhaven shows a desktop notification (unless `-notify=false`): `notify-send` on Linux, a notification via `osascript` on macOS, and a message box on Windows. Notifications are throttled to one every five minutes per failure streak and reset after a successful update, so a long network outage does not pile them up.
+
+## License
+
+Hyprhaven is released under the MIT License. See [LICENSE](LICENSE).
