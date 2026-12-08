@@ -12,6 +12,22 @@ It works on Windows, macOS, and Linux using the platform-native wallpaper backen
 
 ## Install
 
+### Homebrew (macOS and Linux)
+
+```bash
+brew install ktkv419/hyprhaven/hyprhaven
+```
+
+This taps [homebrew-hyprhaven](https://github.com/ktkv419/homebrew-hyprhaven) automatically. On Homebrew 7 and newer, the fully qualified install also trusts only this formula.
+
+To run it as a background service:
+
+```bash
+brew services start hyprhaven
+```
+
+The service uses the default 15-minute interval. See the tap README for upgrade and uninstall steps.
+
 ### Windows
 
 1. Either build or download latest version from release
